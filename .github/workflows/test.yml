@@ -1,0 +1,51 @@
+name: test
+on: workflow_dispatch
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          cat > t.py <<'FIN'
+          import json, time, urllib.request
+          FEE, STOP, EUR = 0.004, 0.03, 10
+          def candles(pair, m):
+              u = f"https://api.kraken.com/0/public/OHLC?pair={pair}&interval={m}"
+              d = json.load(urllib.request.urlopen(u, timeout=30))
+              if d["error"]: raise SystemExit(d["error"])
+              k = next(k for k in d["result"] if k != "last")
+              return d["result"][k][:-1]
+          def run(c, fast, slow):
+              close = [float(x[4]) for x in c]
+              sma = lambda i, n: sum(close[i-n+1:i+1]) / n
+              vol = entry = pnl = 0
+              n = 0
+              for i in range(slow, len(c)):
+                  p, low, op = close[i], float(c[i][3]), float(c[i][1])
+                  sell = None
+                  if vol and low <= entry * (1 - STOP):
+                      sell = min(op, entry * (1 - STOP))
+                  up = sma(i, fast) > sma(i, slow)
+                  was = sma(i-1, fast) > sma(i-1, slow)
+                  if vol and not sell and was and not up:
+                      sell = p
+                  if sell:
+                      pnl += vol * sell * (1 - FEE) - EUR
+                      vol = 0
+                      n += 1
+                  elif not vol and up and not was:
+                      vol, entry = EUR * (1 - FEE) / p, p / (1 - FEE)
+              if vol:
+                  pnl += vol * close[-1] * (1 - FEE) - EUR
+                  n += 1
+              hold = EUR * (1 - FEE) ** 2 * close[-1] / close[slow] - EUR
+              return n, pnl, hold
+          for pair in ("XBTEUR", "SOLEUR"):
+              for m, name in ((5, "5min"), (60, "1h"), (240, "4h"), (1440, "1 jour")):
+                  c = candles(pair, m)
+                  days = (c[-1][0] - c[0][0]) / 86400
+                  for f, s in ((10, 30), (20, 50)):
+                      n, pnl, hold = run(c, f, s)
+                      print(f"{pair} {name} {f}/{s} ({days:.0f} j): {n} trades, bot {pnl:+.2f} EUR, garder {hold:+.2f} EUR")
+                  time.sleep(2)
+          FIN
+          python3 t.py
